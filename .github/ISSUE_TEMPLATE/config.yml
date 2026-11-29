@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用手册
+    url: https://github.com/gythialy/SportEditor/blob/main/docs/user-guide.md
+    about: 安装、配置、修改方式与常见问题排查

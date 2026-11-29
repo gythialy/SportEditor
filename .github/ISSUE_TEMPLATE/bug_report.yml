@@ -1,0 +1,76 @@
+name: 错误报告
+description: 模块异常、闪退或功能不生效
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先查阅[使用手册](https://github.com/gythialy/SportEditor/blob/main/docs/user-guide.md)，
+        并确认模块已在 LSPosed 中启用、作用域包含目标应用。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么，期望的行为是什么
+      placeholder: 例如开启倍率后微信运动仍是原始步数
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target-app
+    attributes:
+      label: 目标应用
+      options:
+        - 微信
+        - 支付宝
+        - QQ
+        - 微博
+        - 其他或不适用
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统
+      placeholder: "例如 Pixel 8 / Android 16"
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: LSPosed 与模块版本
+      placeholder: "例如 LSPosed 2.1.0 / SportEditor 1.2.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志
+      description: 从「设置 → 诊断」导出，请隐去账号等隐私信息
+      render: shell
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已确认模块在 LSPosed 中启用，且作用域包含目标应用
+          required: true
+        - label: 已尝试强制停止目标应用后重新打开
+          required: true

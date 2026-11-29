@@ -1,0 +1,39 @@
+name: 使用咨询
+description: 安装、激活、作用域或选项上的疑问
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前请先看[使用手册](https://github.com/gythialy/SportEditor/blob/main/docs/user-guide.md)
+        的「常见问题排查」一节。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题分类
+      options:
+        - 安装与激活
+        - 作用域设置
+        - 步数与每日上限
+        - 更新与版本
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题描述
+      description: 你想确认什么，已经做过哪些尝试
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: 环境
+      placeholder: "例如 Android 16 / LSPosed 2.1.0 / SportEditor 1.2.4"
+    validations:
+      required: true
