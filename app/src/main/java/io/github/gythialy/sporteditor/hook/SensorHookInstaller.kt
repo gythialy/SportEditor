@@ -14,6 +14,44 @@ import java.lang.reflect.Field
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+internal enum class HookPhaseKind { CONTEXT, SENSOR_MAPPING, EVENT_QUEUE }
+
+internal data class HookPhaseResult(val kind: HookPhaseKind, val succeeded: Boolean, val detail: String, val installedCount: Int = 0)
+
+internal enum class HookInstallationState { COMPLETE, PARTIAL, CRITICAL_FAILURE }
+
+internal data class HookInstallationReport(val state: HookInstallationState, val queueInstalled: Boolean, val phases: List<HookPhaseResult>)
+
+/** Runs every phase and classifies the result without masking a failed event-queue hook. */
+internal object HookInstaller {
+    fun install(vararg phases: () -> HookPhaseResult): HookInstallationReport {
+        val results = phases.mapIndexed { index, phase ->
+            runCatching { phase() }.getOrElse { error ->
+                HookPhaseResult(
+                    kind = phaseKind(index),
+                    succeeded = false,
+                    detail = error.message ?: error.javaClass.simpleName
+                )
+            }
+        }
+        val queueInstalled = results.any {
+            it.kind == HookPhaseKind.EVENT_QUEUE && it.installedCount > 0
+        }
+        val state = when {
+            !queueInstalled -> HookInstallationState.CRITICAL_FAILURE
+            results.all(HookPhaseResult::succeeded) -> HookInstallationState.COMPLETE
+            else -> HookInstallationState.PARTIAL
+        }
+        return HookInstallationReport(state, queueInstalled, results)
+    }
+
+    private fun phaseKind(index: Int): HookPhaseKind = when (index) {
+        0 -> HookPhaseKind.CONTEXT
+        1 -> HookPhaseKind.SENSOR_MAPPING
+        else -> HookPhaseKind.EVENT_QUEUE
+    }
+}
+
 /**
  * Installs the step-sensor hooks for one hooked package.
  *
@@ -50,41 +88,58 @@ internal class SensorHookInstaller(
     @Volatile
     private var appContext: Context? = null
 
-    fun install(classLoader: ClassLoader) {
+    fun install(classLoader: ClassLoader): HookInstallationReport {
         // Each phase is isolated: a reflection failure in one must not prevent the other.
-        runCatching { hookContextCapture(classLoader) }
-            .onFailure { module.log(Log.WARN, TAG, "context capture hook failed", it) }
-        runCatching { hookListenerRegistration(classLoader) }
-            .onFailure { module.log(Log.ERROR, TAG, "listener registration hook failed", it) }
-        runCatching { hookSensorQueue(classLoader) }
-            .onFailure { module.log(Log.ERROR, TAG, "sensor queue hook failed", it) }
-        module.log(Log.INFO, TAG, "hooks installed for ${target.packageName}")
+        val report = HookInstaller.install(
+            { hookContextCapture(classLoader) },
+            { hookListenerRegistration(classLoader) },
+            { hookSensorQueue(classLoader) }
+        )
+        val level = when (report.state) {
+            HookInstallationState.COMPLETE -> Log.INFO
+            HookInstallationState.PARTIAL -> Log.WARN
+            HookInstallationState.CRITICAL_FAILURE -> Log.ERROR
+        }
+        module.log(
+            level,
+            TAG,
+            "hook installation ${report.state.name.lowercase()} for ${target.packageName}: " +
+                report.phases.joinToString { it.detail }
+        )
+        return report
     }
 
     /**
      * SystemSensorManager holds the app Context. Capturing it here avoids hidden-API
      * reflection on ActivityThread and lets the module send diagnostics via broadcast.
      */
-    private fun hookContextCapture(classLoader: ClassLoader) {
-        if (onContext == null) return
+    private fun hookContextCapture(classLoader: ClassLoader): HookPhaseResult {
+        if (onContext == null) {
+            return HookPhaseResult(HookPhaseKind.CONTEXT, true, "context callback not required")
+        }
         val managerClass = runCatching {
             Class.forName("android.hardware.SystemSensorManager", false, classLoader)
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return HookPhaseResult(HookPhaseKind.CONTEXT, false, "SystemSensorManager not found")
         val contextField = managerClass.declaredFields
             .firstOrNull { Context::class.java.isAssignableFrom(it.type) }
             ?.apply { isAccessible = true }
-            ?: return
+            ?: return HookPhaseResult(HookPhaseKind.CONTEXT, false, "context field not found")
 
         val captureMethods = managerClass.declaredMethods.filter {
             it.name == "getDefaultSensor" || it.name == "getSensorList"
+        }
+        if (captureMethods.isEmpty()) {
+            return HookPhaseResult(HookPhaseKind.CONTEXT, false, "context capture methods not found")
         }
         module.log(
             Log.INFO,
             TAG,
             "context field=" + contextField.name + ", capture methods=" + captureMethods.size
         )
+        var installed = 0
+        val failures = mutableListOf<String>()
         captureMethods.forEach { method ->
-            runCatching {
+            val hooked = runCatching {
                 module.hook(method)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain ->
@@ -103,17 +158,23 @@ internal class SensorHookInstaller(
                     }
             }.onFailure {
                 module.log(Log.WARN, TAG, "failed to hook context capture method", it)
-            }
+            }.isSuccess
+            if (hooked) installed++ else failures += method.name
         }
+        return HookPhaseResult(
+            HookPhaseKind.CONTEXT,
+            installed > 0 && installed == captureMethods.size,
+            "context capture hooks=$installed failures=$failures",
+            installed
+        )
     }
 
-    private fun hookListenerRegistration(classLoader: ClassLoader) {
+    private fun hookListenerRegistration(classLoader: ClassLoader): HookPhaseResult {
         val managerClass = runCatching {
             Class.forName("android.hardware.SystemSensorManager", false, classLoader)
-        }.getOrNull()
-        if (managerClass == null) {
+        }.getOrNull() ?: run {
             module.log(Log.WARN, TAG, "SystemSensorManager not found in ${target.packageName}")
-            return
+            return HookPhaseResult(HookPhaseKind.SENSOR_MAPPING, false, "SystemSensorManager not found")
         }
         val contextField = managerClass.declaredFields
             .firstOrNull { Context::class.java.isAssignableFrom(it.type) }
@@ -123,16 +184,18 @@ internal class SensorHookInstaller(
             managerClass.declaredMethods.filter { it.name.startsWith("registerListener") }
         }.getOrElse {
             module.log(Log.WARN, TAG, "cannot enumerate listener methods", it)
-            return
+            return HookPhaseResult(HookPhaseKind.SENSOR_MAPPING, false, "listener methods unavailable")
         }
 
+        var installed = 0
+        val failures = mutableListOf<String>()
         methods.forEach { method ->
             val sensorIndex = runCatching {
                 method.parameterTypes.indexOfFirst { it == Sensor::class.java }
             }.getOrDefault(-1)
             if (sensorIndex < 0) return@forEach
 
-            runCatching {
+            val hooked = runCatching {
                 module.hook(method)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain ->
@@ -160,17 +223,23 @@ internal class SensorHookInstaller(
                     }
             }.onFailure {
                 module.log(Log.WARN, TAG, "failed to hook ${method.name}", it)
-            }
+            }.isSuccess
+            if (hooked) installed++ else failures += method.name
         }
+        return HookPhaseResult(
+            HookPhaseKind.SENSOR_MAPPING,
+            installed > 0 && installed == methods.size,
+            "listener mapping hooks=$installed failures=$failures",
+            installed
+        )
     }
 
-    private fun hookSensorQueue(classLoader: ClassLoader) {
+    private fun hookSensorQueue(classLoader: ClassLoader): HookPhaseResult {
         val queueClass = runCatching {
             Class.forName("android.hardware.SystemSensorManager\$SensorEventQueue", false, classLoader)
-        }.getOrNull()
-        if (queueClass == null) {
+        }.getOrNull() ?: run {
             module.log(Log.WARN, TAG, "SensorEventQueue not found in ${target.packageName}")
-            return
+            return HookPhaseResult(HookPhaseKind.EVENT_QUEUE, false, "SensorEventQueue not found")
         }
 
         val eventsField = runCatching {
@@ -186,15 +255,17 @@ internal class SensorHookInstaller(
             }
         }.getOrElse {
             module.log(Log.WARN, TAG, "cannot enumerate SensorEventQueue methods", it)
-            return
+            return HookPhaseResult(HookPhaseKind.EVENT_QUEUE, false, "dispatch methods unavailable")
         }
         if (dispatchMethods.isEmpty()) {
             module.log(Log.WARN, TAG, "dispatchSensorEvent not found in ${target.packageName}")
-            return
+            return HookPhaseResult(HookPhaseKind.EVENT_QUEUE, false, "dispatchSensorEvent not found")
         }
 
+        var installed = 0
+        val failures = mutableListOf<String>()
         dispatchMethods.forEach { method ->
-            runCatching {
+            val hooked = runCatching {
                 module.hook(method)
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept { chain ->
@@ -203,8 +274,15 @@ internal class SensorHookInstaller(
                     }
             }.onFailure {
                 module.log(Log.WARN, TAG, "failed to hook dispatchSensorEvent", it)
-            }
+            }.isSuccess
+            if (hooked) installed++ else failures += method.name
         }
+        return HookPhaseResult(
+            HookPhaseKind.EVENT_QUEUE,
+            installed > 0 && installed == dispatchMethods.size,
+            "sensor dispatch hooks=$installed failures=$failures",
+            installed
+        )
     }
 
     private fun rewriteStepValue(args: List<Any?>, queue: Any?, eventsField: Field?) {

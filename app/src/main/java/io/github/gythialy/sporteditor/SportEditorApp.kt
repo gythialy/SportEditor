@@ -5,9 +5,15 @@ import io.github.gythialy.sporteditor.data.SettingsRepository
 import io.github.gythialy.sporteditor.debug.DebugLogLevel
 import io.github.gythialy.sporteditor.debug.DebugLogStore
 import io.github.gythialy.sporteditor.debug.DebugLogType
+import io.github.gythialy.sporteditor.hook.BindingIdentity
+import io.github.gythialy.sporteditor.hook.FrameworkBindingGuard
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Owns the connection to the LSPosed framework service and exposes it to the UI.
@@ -37,30 +43,50 @@ class SportEditorApp :
     }
 
     override fun onServiceBind(service: XposedService) {
-        val changed = service !== serviceHolder
-        serviceHolder = service
-        if (changed) {
-            debugLogStore.log(DebugLogType.FRAMEWORK, "service", "framework service bound")
-            notifyListeners(service)
+        if (service === bindingGuard.current.value) return
+        debugLogStore.log(DebugLogType.FRAMEWORK, "service", "framework service bound")
+        bindingScope.launch {
+            bindingGuard.bind(
+                identity = object : BindingIdentity {
+                    override val token: Any = service
+                },
+                value = service
+            ) { probeService(service) }
         }
     }
 
     override fun onServiceDied(service: XposedService) {
-        if (service === serviceHolder) {
-            serviceHolder = null
+        if (bindingGuard.died(service)) {
             debugLogStore.log(
                 DebugLogType.FRAMEWORK,
                 DebugLogLevel.WARN,
                 "service",
                 "framework service died"
             )
-            notifyListeners(null)
         }
     }
 
+    /** Binder probes must not publish a service that is dead or out of scope. */
+    private fun probeService(service: XposedService): XposedService? {
+        val alive = runCatching { service.apiVersion }.isSuccess
+        val scoped = runCatching { service.scope.any() }.getOrDefault(false)
+        if (!alive || !scoped) {
+            debugLogStore.log(
+                DebugLogType.FRAMEWORK,
+                DebugLogLevel.WARN,
+                "service",
+                "bind rejected: binder dead or scope empty"
+            )
+            return null
+        }
+        return service
+    }
+
     companion object {
-        @Volatile
-        private var serviceHolder: XposedService? = null
+        private val bindingGuard = FrameworkBindingGuard<XposedService> { service ->
+            notifyListeners(service)
+        }
+        private val bindingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /**
          * Re-checks that the bound framework service still answers.
@@ -72,15 +98,14 @@ class SportEditorApp :
          * [XposedService.ServiceException] (a dead binder) instead of returning a value.
          */
         fun revalidateService(): Boolean {
-            val holder = serviceHolder ?: return false
+            val holder = bindingGuard.current.value ?: return false
             // Two ways the answer can be "no": the binder is gone, or the framework is still
             // answering but this module is in no app's scope — remote preferences, and therefore
             // every setting, would reach nothing either way.
             val alive = runCatching { holder.apiVersion }.isSuccess
             val scoped = runCatching { holder.scope.any() }.getOrDefault(false)
             if (!alive || !scoped) {
-                serviceHolder = if (alive) holder else null
-                notifyListeners(null)
+                bindingGuard.disconnect(holder, keepValue = alive)
             }
             return alive && scoped
         }
@@ -88,11 +113,11 @@ class SportEditorApp :
         private val listeners = CopyOnWriteArraySet<(XposedService?) -> Unit>()
 
         val service: XposedService?
-            get() = serviceHolder
+            get() = bindingGuard.current.value
 
         fun addServiceListener(listener: (XposedService?) -> Unit) {
             listeners += listener
-            listener(serviceHolder)
+            listener(bindingGuard.current.value)
         }
 
         fun removeServiceListener(listener: (XposedService?) -> Unit) {

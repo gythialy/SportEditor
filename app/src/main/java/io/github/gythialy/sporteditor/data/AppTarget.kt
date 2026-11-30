@@ -28,14 +28,24 @@ enum class AppTarget(
         )
 
     /**
-     * WeChat/WeRun syncs increments, so a constant fixed value cannot change the ranking.
-     * Fixed is disabled in the UI and stored configurations fall back to the default mode.
+     * WeChat/WeRun syncs increments, so stored fixed values become multipliers without changing
+     * the number until the user edits it. The marker is serializable, so reloads stay idempotent.
      */
-    fun sanitize(settings: TargetSettings): TargetSettings = if (this == WECHAT && settings.mode == StepMode.REPLACE) {
-        settings.copy(mode = defaultMode)
-    } else {
-        settings
+    fun normalize(settings: TargetSettings): TargetSettings {
+        val normalized = if (this == WECHAT) {
+            settings.normalized()
+        } else {
+            settings.copy(legacyFixedValue = null).normalized()
+        }
+        return if (this == WECHAT && normalized.mode == StepMode.REPLACE) {
+            normalized.copy(mode = defaultMode, legacyFixedValue = normalized.value).normalized()
+        } else {
+            normalized
+        }
     }
+
+    /** Kept for existing callers; normalization now also carries the legacy fixed-value marker. */
+    fun sanitize(settings: TargetSettings): TargetSettings = normalize(settings)
 
     companion object {
         private val byPackageName = entries.associateBy(AppTarget::packageName)

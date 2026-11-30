@@ -14,6 +14,9 @@ object SettingsKeys {
 
     fun maxSteps(target: AppTarget): String = "${target.key}.max_steps"
 
+    /** Migration-only fixed value; already-normalized targets keep their old number. */
+    fun legacyFixedValue(target: AppTarget): String = "${target.key}.legacy_fixed_value"
+
     /** Random token used by the debug log broadcast channel (read-only in hooked apps). */
     const val DEBUG_TOKEN = "debug.token"
 

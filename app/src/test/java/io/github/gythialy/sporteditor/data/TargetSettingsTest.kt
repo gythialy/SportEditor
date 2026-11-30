@@ -79,4 +79,79 @@ class TargetSettingsTest {
         // Targets without a dedicated default keep the generic multiplier profile.
         assertEquals(80_000, AppTarget.QQ.defaultSettings.maxSteps)
     }
+
+    @Test
+    fun wechatFixedValueMigratesToMultiplyWithoutLosingTheNumber() {
+        listOf(500, 80_000, 88_888).forEach { value ->
+            val migrated = AppTarget.WECHAT.normalize(
+                TargetSettings(true, StepMode.REPLACE, value, 12_345)
+            )
+
+            assertEquals(
+                "legacy value=$value",
+                TargetSettings(true, StepMode.MULTIPLY, value, 12_345, legacyFixedValue = value),
+                migrated
+            )
+            assertEquals("legacy value=$value", migrated, AppTarget.WECHAT.normalize(migrated))
+            assertEquals("legacy value=$value", migrated, AppTarget.WECHAT.normalize(AppTarget.WECHAT.normalize(migrated)))
+        }
+    }
+
+    @Test
+    fun legacyFixedValueSurvivesReloadWithoutBeingClampedAgain() {
+        val migrated = AppTarget.WECHAT.normalize(TargetSettings(true, StepMode.REPLACE, 88_888, 12_345))
+        val reloaded = TargetSettings(
+            enabled = migrated.enabled,
+            mode = migrated.mode,
+            value = migrated.value,
+            maxSteps = migrated.maxSteps,
+            legacyFixedValue = migrated.legacyFixedValue
+        )
+
+        assertEquals(88_888, reloaded.normalized().value)
+        assertEquals(migrated, AppTarget.WECHAT.normalize(reloaded))
+        assertEquals(migrated, AppTarget.WECHAT.normalize(AppTarget.WECHAT.normalize(reloaded)))
+    }
+
+    @Test
+    fun staleLegacyMarkerCannotPreserveADifferentValue() {
+        val migrated = AppTarget.WECHAT.normalize(TargetSettings(true, StepMode.REPLACE, 80_000, 20_000))
+        val edited = migrated.copy(value = 90_000)
+
+        assertEquals(
+            TargetSettings(true, StepMode.MULTIPLY, 10_000, 20_000),
+            AppTarget.WECHAT.normalize(edited)
+        )
+    }
+
+    @Test
+    fun explicitEditClearsTheLegacyException() {
+        val migrated = AppTarget.WECHAT.normalize(TargetSettings(true, StepMode.REPLACE, 80_000, 20_000))
+        val edited = AppTarget.WECHAT.normalize(migrated.copy(enabled = true, legacyFixedValue = null))
+            .copy(legacyFixedValue = null)
+            .normalized()
+
+        assertEquals(TargetSettings(true, StepMode.MULTIPLY, 10_000, 20_000), edited)
+    }
+
+    @Test
+    fun legacyExceptionDoesNotRelaxAnotherTarget() {
+        val marked = TargetSettings(true, StepMode.MULTIPLY, 80_000, 20_000, legacyFixedValue = 80_000)
+
+        AppTarget.entries.filterNot { it == AppTarget.WECHAT }.forEach { target ->
+            assertEquals(
+                TargetSettings(true, StepMode.MULTIPLY, 10_000, 20_000),
+                target.normalize(marked)
+            )
+        }
+    }
+
+    @Test
+    fun otherTargetsKeepFixedMode() {
+        val fixed = TargetSettings(true, StepMode.REPLACE, 88_888, 12_345)
+
+        AppTarget.entries.filterNot { it == AppTarget.WECHAT }.forEach { target ->
+            assertEquals(fixed, target.normalize(fixed))
+        }
+    }
 }

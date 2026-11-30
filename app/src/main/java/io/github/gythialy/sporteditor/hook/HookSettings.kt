@@ -43,7 +43,8 @@ internal class HookSettings(
                         defaults.mode
                     ),
                     value = preferences.getInt(SettingsKeys.value(target), defaults.value),
-                    maxSteps = preferences.getInt(SettingsKeys.maxSteps(target), defaults.maxSteps)
+                    maxSteps = preferences.getInt(SettingsKeys.maxSteps(target), defaults.maxSteps),
+                    legacyFixedValue = preferences.getInt(SettingsKeys.legacyFixedValue(target), -1).takeIf { it > 0 }
                 ).normalized()
             )
             if (next != snapshot) {

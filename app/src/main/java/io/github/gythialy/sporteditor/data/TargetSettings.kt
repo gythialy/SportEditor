@@ -8,12 +8,23 @@ data class TargetSettings(
     val mode: StepMode,
     val value: Int,
     /** Upper bound of the steps added on one local day (not of the absolute sensor counter). */
-    val maxSteps: Int = DEFAULT_MAX_STEPS
+    val maxSteps: Int = DEFAULT_MAX_STEPS,
+    /** Persisted fixed-mode value exempt from the multiplier cap until an explicit user edit. */
+    val legacyFixedValue: Int? = null
 ) {
-    fun normalized(): TargetSettings = copy(
-        value = clamp(mode, value),
-        maxSteps = maxSteps.coerceIn(MIN_MAX_STEPS, MAX_VALUE)
-    )
+    fun normalized(): TargetSettings {
+        // The exception is migration-only: it must match the current value and multiplier mode.
+        val hasLegacyException = mode == StepMode.MULTIPLY &&
+            legacyFixedValue != null &&
+            legacyFixedValue == value &&
+            value in MIN_VALUE..MAX_VALUE
+        val maxValue = if (hasLegacyException) MAX_VALUE else maxValueFor(mode)
+        return copy(
+            value = value.coerceIn(MIN_VALUE, maxValue),
+            maxSteps = maxSteps.coerceIn(MIN_MAX_STEPS, MAX_VALUE),
+            legacyFixedValue = legacyFixedValue.takeIf { hasLegacyException }
+        )
+    }
 
     fun maxValue(): Int = maxValueFor(mode)
 
