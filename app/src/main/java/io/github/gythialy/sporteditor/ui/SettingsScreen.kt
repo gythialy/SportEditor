@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -103,6 +104,8 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
+    hideLauncherIcon: Boolean,
+    onHideLauncherIconChange: (Boolean) -> Unit,
     language: AppLanguage,
     onLanguageChange: (AppLanguage) -> Unit,
     updateState: UpdateUiState,
@@ -115,6 +118,7 @@ fun SettingsScreen(
 ) {
     var showThemeDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showHideIconDialog by rememberSaveable { mutableStateOf(false) }
     // The intro is a one-shot: once it has run, re-composition and navigation must not replay it.
     var groupsEntered by remember { mutableStateOf(false) }
 
@@ -184,6 +188,20 @@ fun SettingsScreen(
                             showSwatches = true
                         )
                     }
+                    RowDivider()
+                    SettingsSwitchRow(
+                        icon = Icons.Filled.VisibilityOff,
+                        title = stringResource(R.string.hide_launcher_icon_title),
+                        subtitle = stringResource(R.string.hide_launcher_icon_desc),
+                        checked = hideLauncherIcon,
+                        onCheckedChange = { next ->
+                            if (next) {
+                                showHideIconDialog = true
+                            } else {
+                                onHideLauncherIconChange(false)
+                            }
+                        }
+                    )
                     RowDivider()
                     // Diagnostics sits above the update row: it is the everyday troubleshooting
                     // entry, while "check for updates" is a rarely used network action.
@@ -256,6 +274,27 @@ fun SettingsScreen(
             onSelect = { option ->
                 showLanguageDialog = false
                 if (option != language) onLanguageChange(option)
+            }
+        )
+    }
+
+    if (showHideIconDialog) {
+        AlertDialog(
+            onDismissRequest = { showHideIconDialog = false },
+            title = { Text(stringResource(R.string.hide_launcher_icon_dialog_title)) },
+            text = { Text(stringResource(R.string.hide_launcher_icon_dialog_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showHideIconDialog = false
+                    onHideLauncherIconChange(true)
+                }) {
+                    Text(stringResource(R.string.action_hide))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHideIconDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
             }
         )
     }

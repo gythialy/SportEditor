@@ -50,6 +50,12 @@
     <string name="theme_dark">Dark</string>
     <string name="dynamic_color_title">Dynamic color</string>
     <string name="dynamic_color_desc">Match wallpaper colors (Android 12+)</string>
+    <string name="hide_launcher_icon_title">Hide launcher icon</string>
+    <string name="hide_launcher_icon_desc">Removes the shortcut and recents entry; LSPosed module launch still opens settings</string>
+    <string name="hide_launcher_icon_dialog_title">Hide launcher icon?</string>
+    <string name="hide_launcher_icon_dialog_body">The shortcut and recents card will disappear. To restore it, open this module in LSPosed, tap Launch, and turn this switch off.</string>
+    <string name="action_hide">Hide</string>
+    <string name="launcher_icon_error">Could not change the launcher icon</string>
 
     <!-- Steps editor -->
     <string name="label_mode">Strategy</string>
