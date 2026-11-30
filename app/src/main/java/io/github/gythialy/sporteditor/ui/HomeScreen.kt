@@ -208,7 +208,6 @@ fun HomeScreen(
                     // menu carries both follow-up destinations, so the settings gear is gone.
                     ConnectionSplitButton(
                         connected = state.connected,
-                        enabledCount = enabledCount,
                         onClick = { showConnectionSheet = true },
                         onOpenSettings = onOpenSettings
                     )
@@ -274,7 +273,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ConnectionSplitButton(connected: Boolean, enabledCount: Int, onClick: () -> Unit, onOpenSettings: () -> Unit) {
+private fun ConnectionSplitButton(connected: Boolean, onClick: () -> Unit, onOpenSettings: () -> Unit) {
     val container = if (connected) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
@@ -285,6 +284,8 @@ private fun ConnectionSplitButton(connected: Boolean, enabledCount: Int, onClick
     } else {
         MaterialTheme.colorScheme.error
     }
+    // Brand anchor: the one place the app's own green stays visible under dynamic colour.
+    val dot = if (connected) brandAccent() else MaterialTheme.colorScheme.error
     val label = stringResource(
         if (connected) R.string.status_badge_connected else R.string.status_badge_disconnected
     )
@@ -314,11 +315,11 @@ private fun ConnectionSplitButton(connected: Boolean, enabledCount: Int, onClick
                         contentColor = content
                     )
                 ) {
-                    ConnectionMap(
-                        connected = connected,
-                        enabledCount = enabledCount,
-                        compact = compact,
-                        modifier = Modifier.size(32.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dot)
                     )
                     if (!compact) {
                         Spacer(Modifier.width(6.dp))
