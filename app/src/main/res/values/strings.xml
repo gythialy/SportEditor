@@ -50,6 +50,12 @@
     <string name="theme_dark">深色</string>
     <string name="dynamic_color_title">动态取色</string>
     <string name="dynamic_color_desc">跟随壁纸配色（Android 12 及以上）</string>
+    <string name="hide_launcher_icon_title">隐藏桌面图标</string>
+    <string name="hide_launcher_icon_desc">移除桌面入口与最近任务卡片；可从 LSPosed 模块的「启动」返回设置恢复</string>
+    <string name="hide_launcher_icon_dialog_title">隐藏桌面图标？</string>
+    <string name="hide_launcher_icon_dialog_body">桌面入口和最近任务卡片会消失。恢复时在 LSPosed 管理器中打开本模块并点「启动」，回到设置页关闭此开关。</string>
+    <string name="action_hide">隐藏</string>
+    <string name="launcher_icon_error">无法切换桌面图标，请检查系统设置</string>
 
     <!-- Steps editor -->
     <string name="label_mode">修改方式</string>

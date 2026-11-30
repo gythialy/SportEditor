@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.gythialy.sporteditor.R
 import io.github.gythialy.sporteditor.SportEditorApp
 import io.github.gythialy.sporteditor.ui.theme.Motion
 import io.github.gythialy.sporteditor.ui.theme.SportEditorTheme
@@ -38,6 +40,7 @@ import io.github.gythialy.sporteditor.ui.theme.resolveDarkTheme
 
 private const val THEME_DIP_OUT_MS = 110
 private const val THEME_DIP_IN_MS = 190
+private const val MODULE_SETTINGS_CATEGORY = "de.robv.android.xposed.category.MODULE_SETTINGS"
 
 class MainActivity : ComponentActivity() {
 
@@ -51,6 +54,8 @@ class MainActivity : ComponentActivity() {
         // and the death callback is not guaranteed, so the cached "connected" state is re-verified
         // every time the screen comes back.
         SportEditorApp.revalidateService()
+        // A task created by an LSPosed launch is registered after onCreate; reapply the flag here.
+        LauncherIconStore.applyRecentsVisibility(this, LauncherIconStore.load(this))
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -60,6 +65,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // A restore performed via `pm enable` must be reflected in the switch on the next launch.
+        LauncherIconStore.syncPreference(this)
+        val initiallyHiddenIcon = LauncherIconStore.load(this)
+        val startAtSettings = intent.hasCategory(MODULE_SETTINGS_CATEGORY)
         val app = application as SportEditorApp
         val language = AppLanguageStore.load(this)
         val openUrl: (String) -> Unit = { url ->
@@ -81,6 +90,7 @@ class MainActivity : ComponentActivity() {
             var pendingKey by rememberSaveable { mutableStateOf<String?>(null) }
             var appliedDynamic by rememberSaveable { mutableStateOf(DynamicColorStore.load(activity)) }
             var pendingDynamic by rememberSaveable { mutableStateOf<Boolean?>(null) }
+            var hideLauncherIcon by rememberSaveable { mutableStateOf(initiallyHiddenIcon) }
             val hasPending = pendingKey != null || pendingDynamic != null
 
             val dip by animateFloatAsState(
@@ -139,7 +149,11 @@ class MainActivity : ComponentActivity() {
                     ) {
                         val state by viewModel.state.collectAsStateWithLifecycle()
                         val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-                        var screen by rememberSaveable { mutableStateOf("main") }
+                        // LSPosed launches the module through MODULE_SETTINGS; land on the page that
+                        // owns the restore switch instead of making the user hunt for it.
+                        var screen by rememberSaveable {
+                            mutableStateOf(if (startAtSettings) "settings" else "main")
+                        }
 
                         BackHandler(enabled = screen != "main") {
                             screen = if (screen == "diagnostics") "settings" else "main"
@@ -178,6 +192,21 @@ class MainActivity : ComponentActivity() {
                                             DynamicColorStore.save(activity, enabled)
                                             appliedDynamic = enabled
                                         }
+                                    },
+                                    hideLauncherIcon = hideLauncherIcon,
+                                    onHideLauncherIconChange = { hidden ->
+                                        runCatching { LauncherIconStore.apply(activity, hidden) }
+                                            .onSuccess {
+                                                hideLauncherIcon = hidden
+                                                LauncherIconStore.applyRecentsVisibility(activity, hidden)
+                                            }
+                                            .onFailure {
+                                                Toast.makeText(
+                                                    activity,
+                                                    R.string.launcher_icon_error,
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
                                     },
                                     language = language,
                                     onLanguageChange = { selected ->
