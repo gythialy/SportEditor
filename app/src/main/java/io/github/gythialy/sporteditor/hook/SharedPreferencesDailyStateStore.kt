@@ -12,38 +12,26 @@ import android.content.SharedPreferences
  */
 internal class SharedPreferencesDailyStateStore(private val contextProvider: () -> Context?, private val key: String) : DailyStateStore {
     override fun load(): DailyState? {
-        val prefs = preferences() ?: return null
-        if (!prefs.contains(key + EPOCH_DAY)) return null
+        val preferences = runCatching { preferences() }.getOrNull() ?: return null
         return runCatching {
-            DailyState(
-                epochDay = prefs.getLong(key + EPOCH_DAY, 0L),
-                baselineRaw = prefs.getFloat(key + BASELINE_RAW, 0f),
-                lastRaw = prefs.getFloat(key + LAST_RAW, prefs.getFloat(key + BASELINE_RAW, 0f)),
-                rawDeltaOffset = prefs.getFloat(key + RAW_DELTA_OFFSET, 0f),
-                dayStartReported = prefs.getFloat(key + DAY_START_REPORTED, 0f),
-                dailyLimit = prefs.getInt(key + DAILY_LIMIT, 0),
-                lastReported = prefs.getFloat(key + LAST_REPORTED, 0f),
-                autoCount = prefs.getInt(key + AUTO_COUNT, 0),
-                version = prefs.getInt(key + VERSION, 0),
-                lastElapsed = prefs.getLong(key + LAST_ELAPSED, 0L)
-            )
-        }.getOrNull()?.takeIf { it.dailyLimit > 0 }
+            if (!preferences.contains(key + EPOCH_DAY)) return@runCatching null
+            DailyStateCodec.decode(key, preferences.all)
+        }.getOrNull()
     }
 
     override fun save(state: DailyState) {
-        val prefs = preferences() ?: return
-        prefs.edit()
-            .putLong(key + EPOCH_DAY, state.epochDay)
-            .putFloat(key + BASELINE_RAW, state.baselineRaw)
-            .putFloat(key + LAST_RAW, state.lastRaw)
-            .putFloat(key + RAW_DELTA_OFFSET, state.rawDeltaOffset)
-            .putFloat(key + DAY_START_REPORTED, state.dayStartReported)
-            .putInt(key + DAILY_LIMIT, state.dailyLimit)
-            .putFloat(key + LAST_REPORTED, state.lastReported)
-            .putInt(key + AUTO_COUNT, state.autoCount)
-            .putInt(key + VERSION, state.version)
-            .putLong(key + LAST_ELAPSED, state.lastElapsed)
-            .apply()
+        val preferences = runCatching { preferences() }.getOrNull() ?: return
+        runCatching {
+            val editor = preferences.edit()
+            DailyStateCodec.encode(key, state).forEach { (name, value) ->
+                when (value) {
+                    is Long -> editor.putLong(name, value)
+                    is Float -> editor.putFloat(name, value)
+                    is Int -> editor.putInt(name, value)
+                }
+            }
+            editor.apply()
+        }
     }
 
     private fun preferences(): SharedPreferences? = contextProvider()?.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -51,14 +39,45 @@ internal class SharedPreferencesDailyStateStore(private val contextProvider: () 
     private companion object {
         const val PREFERENCES_NAME = "sporteditor_daily_state"
         const val EPOCH_DAY = ".epoch_day"
-        const val BASELINE_RAW = ".baseline_raw"
-        const val LAST_RAW = ".last_raw"
-        const val RAW_DELTA_OFFSET = ".raw_delta_offset"
-        const val DAY_START_REPORTED = ".day_start_reported"
-        const val DAILY_LIMIT = ".daily_limit"
-        const val LAST_REPORTED = ".last_reported"
-        const val AUTO_COUNT = ".auto_count"
-        const val VERSION = ".version"
-        const val LAST_ELAPSED = ".last_elapsed"
     }
+}
+
+/** Strict codec for the ten stable target-private preference fields. */
+internal object DailyStateCodec {
+    fun encode(prefix: String, state: DailyState): Map<String, Any> = linkedMapOf(
+        key(prefix, "epoch_day") to state.epochDay,
+        key(prefix, "baseline_raw") to state.baselineRaw,
+        key(prefix, "last_raw") to state.lastRaw,
+        key(prefix, "raw_delta_offset") to state.rawDeltaOffset,
+        key(prefix, "day_start_reported") to state.dayStartReported,
+        key(prefix, "daily_limit") to state.dailyLimit,
+        key(prefix, "last_reported") to state.lastReported,
+        key(prefix, "auto_count") to state.autoCount,
+        key(prefix, "version") to state.version,
+        key(prefix, "last_elapsed") to state.lastElapsed
+    )
+
+    /** Missing, wrong-typed or semantically invalid fields fail closed to null. */
+    fun decode(prefix: String, values: Map<String, *>): DailyState? = runCatching {
+        DailyState(
+            epochDay = required<Long>(values, key(prefix, "epoch_day")),
+            baselineRaw = required<Float>(values, key(prefix, "baseline_raw")),
+            lastRaw = required<Float>(values, key(prefix, "last_raw")),
+            rawDeltaOffset = required<Float>(values, key(prefix, "raw_delta_offset")),
+            dayStartReported = required<Float>(values, key(prefix, "day_start_reported")),
+            dailyLimit = required<Int>(values, key(prefix, "daily_limit")),
+            lastReported = required<Float>(values, key(prefix, "last_reported")),
+            autoCount = required<Int>(values, key(prefix, "auto_count")),
+            version = required<Int>(values, key(prefix, "version")),
+            lastElapsed = required<Long>(values, key(prefix, "last_elapsed"))
+        )
+    }.getOrNull()?.takeIf(DailyState::isValid)
+
+    private inline fun <reified T> required(values: Map<String, *>, key: String): T {
+        val value = values[key] ?: error("Missing $key")
+        require(value is T) { "Wrong type for $key" }
+        return value
+    }
+
+    private fun key(prefix: String, field: String): String = "$prefix.$field"
 }

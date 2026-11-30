@@ -4,6 +4,7 @@ import io.github.gythialy.sporteditor.data.StepMode
 import io.github.gythialy.sporteditor.data.TargetSettings
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,18 +13,28 @@ class StepTransformerTest {
     private fun settings(mode: StepMode, value: Int, enabled: Boolean = true, maxSteps: Int = TargetSettings.MAX_VALUE) =
         TargetSettings(enabled = enabled, mode = mode, value = value, maxSteps = maxSteps)
 
-    private fun transformer(extra: Int = 0, today: LocalDate = LocalDate.of(2026, 10, 22)) =
-        StepTransformer(clock = { today }, extraSteps = { extra })
+    private fun transformer(
+        extra: Int = 0,
+        today: LocalDate = LocalDate.of(2026, 10, 22),
+        store: DailyStateStore? = null,
+        elapsedRealtime: () -> Long = { 0L }
+    ) = StepTransformer(clock = { today }, extraSteps = { extra }, store = store, elapsedRealtime = elapsedRealtime)
 
     private fun detector(extra: Int = 0, today: LocalDate = LocalDate.of(2026, 10, 22), store: DailyStateStore? = null) =
         StepTransformer(clock = { today }, extraSteps = { extra }, store = store, incremental = true)
 
     private class MemoryStore : DailyStateStore {
         var state: DailyState? = null
+        var loadFailure: Throwable? = null
+        var saveFailure: Throwable? = null
 
-        override fun load(): DailyState? = state
+        override fun load(): DailyState? {
+            loadFailure?.let { throw it }
+            return state
+        }
 
         override fun save(state: DailyState) {
+            saveFailure?.let { throw it }
             this.state = state
         }
     }
@@ -585,5 +596,206 @@ class StepTransformerTest {
         assertEquals(2f, result.trace.rawDelta, 0.001f)
         assertEquals(200f, result.trace.increment, 0.001f)
         assertTrue(result.trace.incremental)
+    }
+
+    @Test
+    fun invalidRaw_isRejectedWithoutRebasingOrDoubleCounting() {
+        val store = MemoryStore()
+        val transformer = transformer(store = store)
+        val config = settings(StepMode.MULTIPLY, 1, maxSteps = 80_000)
+
+        assertEquals(0f, transformer.transform(0f, config), 0.001f)
+        assertEquals(100f, transformer.transform(100f, config), 0.001f)
+        val before = store.state
+
+        listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, -5f).forEach { invalid ->
+            val rejected = transformer.transformDetailed(invalid, config)
+            assertEquals("invalid raw=$invalid", 100f, rejected.value, 0.001f)
+            assertEquals("invalid raw=$invalid", 0f, rejected.trace.increment, 0.001f)
+            assertEquals("state after invalid raw=$invalid", before, store.state)
+        }
+
+        assertEquals(100f, transformer.transform(100f, config), 0.001f)
+        assertEquals(200f, transformer.transform(200f, config), 0.001f)
+    }
+
+    @Test
+    fun invalidRaw_doesNotConsumeAnAutoCallbackIndex() {
+        val store = MemoryStore()
+        val transformer = transformer(store = store)
+        val config = settings(StepMode.AUTO, 10_000, maxSteps = 100_000)
+
+        assertEquals(0f, transformer.transform(1_000f, config), 0.001f)
+        val before = store.state
+        assertEquals(0f, transformer.transform(Float.NaN, config), 0.001f)
+        assertEquals(before, store.state)
+
+        val next = transformer.transformDetailed(1_000f, config)
+        assertEquals(10_000f, next.value, 0.001f)
+        assertEquals(1, next.trace.autoCount)
+        assertTrue(next.trace.duplicate)
+        assertEquals(20_000f, transformer.transform(1_000f, config), 0.001f)
+    }
+
+    @Test
+    fun duplicateRaw_doesNotCountTheSameStepsTwice() {
+        val transformer = transformer()
+        val config = settings(StepMode.MULTIPLY, 100)
+
+        assertEquals(0f, transformer.transform(1_000f, config), 0.001f)
+        assertEquals(10_000f, transformer.transform(1_100f, config), 0.001f)
+        val duplicate = transformer.transformDetailed(1_100f, config)
+        assertTrue(duplicate.trace.duplicate)
+        assertEquals(100f, duplicate.trace.rawDelta, 0.001f)
+        assertEquals(10_000f, duplicate.trace.increment, 0.001f)
+        assertEquals(10_000f, duplicate.value, 0.001f)
+        assertEquals(20_000f, transformer.transform(1_200f, config), 0.001f)
+    }
+
+    @Test
+    fun disabledRaw_passesThroughWithoutRewritingReportedOrBaseline() {
+        val enabled = settings(StepMode.MULTIPLY, 1, maxSteps = 9_000_000)
+        val disabled = enabled.copy(enabled = false)
+        val extreme = transformer()
+        assertEquals(Float.MAX_VALUE, extreme.transform(Float.MAX_VALUE, disabled), 0.001f)
+        assertEquals(Float.POSITIVE_INFINITY, extreme.transform(Float.POSITIVE_INFINITY, disabled), 0.001f)
+        assertEquals(-5f, extreme.transform(-5f, disabled), 0.001f)
+        assertTrue(extreme.transform(Float.NaN, disabled).isNaN())
+
+        val store = MemoryStore()
+        val transformer = transformer(store = store)
+        assertEquals(0f, transformer.transform(0f, enabled), 0.001f)
+        assertEquals(80_000f, transformer.transform(80_000f, enabled), 0.001f)
+        assertEquals(180_000f, transformer.transform(180_000f, disabled), 0.001f)
+        assertTrue(transformer.transform(Float.NaN, disabled).isNaN())
+        assertTrue(store.state!!.isValid())
+        assertEquals(180_000f, store.state!!.lastRaw, 0.001f)
+        assertEquals(180_000f, transformer.transform(180_000f, enabled), 0.001f)
+        assertEquals(180_100f, transformer.transform(180_100f, enabled), 0.001f)
+    }
+
+    @Test
+    fun autoIndex_survivesSchemaMigrationAndProcessRestart() {
+        val store = MemoryStore()
+        val today = LocalDate.of(2026, 10, 22)
+        store.state = DailyState(
+            epochDay = today.toEpochDay(),
+            baselineRaw = 0f,
+            lastRaw = 0f,
+            rawDeltaOffset = 0f,
+            dayStartReported = 0f,
+            dailyLimit = 100_000,
+            lastReported = 20_025f,
+            autoCount = 4,
+            version = 1,
+            lastElapsed = 1_000L
+        )
+        val config = settings(StepMode.AUTO, 10_000, maxSteps = 100_000)
+        val transformer = transformer(today = today, store = store)
+
+        val migrated = transformer.transformDetailed(50_000f, config)
+        assertEquals(listOf(StepRollover.MIGRATION), migrated.trace.rollovers)
+        assertEquals(4, migrated.trace.autoCount)
+        assertEquals(20_025f, migrated.value, 0.001f)
+        assertEquals(5, store.state!!.autoCount)
+
+        val second = transformer.transformDetailed(50_001f, config)
+        assertEquals(70_025f, second.value, 0.001f)
+        assertEquals(5, second.trace.autoCount)
+
+        val restarted = transformer(today = today, store = store)
+        val third = restarted.transformDetailed(50_002f, config)
+        assertFalse(StepRollover.MIGRATION in third.trace.rollovers)
+        assertEquals(80_025f, third.value, 0.001f)
+        assertEquals(6, third.trace.autoCount)
+    }
+
+    @Test
+    fun schemaMigration_keepsAutoIndexOutsideAutoMode() {
+        val store = MemoryStore()
+        val today = LocalDate.of(2026, 10, 22)
+        store.state = DailyState(
+            epochDay = today.toEpochDay(),
+            baselineRaw = 0f,
+            lastRaw = 0f,
+            rawDeltaOffset = 0f,
+            dayStartReported = 0f,
+            dailyLimit = 100_000,
+            lastReported = 20_025f,
+            autoCount = 4,
+            version = 0
+        )
+        val multiplier = settings(StepMode.MULTIPLY, 1, maxSteps = 100_000)
+        val migrated = transformer(today = today, store = store).transformDetailed(50_000f, multiplier)
+        assertEquals(0, migrated.trace.autoCount)
+        assertEquals(4, store.state!!.autoCount)
+
+        val auto = settings(StepMode.AUTO, 10_000, maxSteps = 100_000)
+        val next = transformer(today = today, store = store).transformDetailed(50_001f, auto)
+        assertEquals(60_025f, next.value, 0.001f)
+        assertEquals(4, next.trace.autoCount)
+    }
+
+    @Test
+    fun boundedRawDelta_keepsTheDailyCapAppliedToTheIncrement() {
+        val transformer = transformer()
+        val config = settings(StepMode.ADD, 80_000)
+
+        assertEquals(80_000f, transformer.transform(0f, config), 0.001f)
+        assertEquals(StepTransformer.MAX_STEPS, transformer.transform(Float.MAX_VALUE, config), 0.001f)
+        assertEquals(StepTransformer.MAX_STEPS, transformer.transform(Float.MAX_VALUE, config), 0.001f)
+    }
+
+    @Test
+    fun corruptPersistedState_isIgnoredAndReplacedWithValidState() {
+        val today = LocalDate.of(2026, 10, 22)
+        val valid = DailyState(
+            epochDay = today.toEpochDay(),
+            baselineRaw = 0f,
+            lastRaw = 0f,
+            rawDeltaOffset = 0f,
+            dayStartReported = 0f,
+            dailyLimit = 80_000,
+            lastReported = 0f,
+            autoCount = 0,
+            version = StepTransformer.STATE_VERSION
+        )
+        val corrupt = listOf(
+            valid.copy(epochDay = Long.MAX_VALUE),
+            valid.copy(baselineRaw = Float.NaN),
+            valid.copy(rawDeltaOffset = -1f),
+            valid.copy(dayStartReported = Float.POSITIVE_INFINITY),
+            valid.copy(dailyLimit = 0),
+            valid.copy(lastReported = -1f),
+            valid.copy(dayStartReported = 10f, lastReported = 0f),
+            valid.copy(autoCount = -1),
+            valid.copy(version = 3)
+        )
+        val config = settings(StepMode.MULTIPLY, 2, maxSteps = 80_000)
+
+        corrupt.forEach { state ->
+            val store = MemoryStore().apply { this.state = state }
+            val transformer = transformer(today = today, store = store)
+            assertEquals("corrupt state=$state", 0f, transformer.transform(0f, config), 0.001f)
+            assertEquals("corrupt state=$state", 200f, transformer.transform(100f, config), 0.001f)
+            assertTrue("corrupt state=$state", store.state!!.isValid())
+        }
+    }
+
+    @Test
+    fun storeFailures_failClosedWithoutStoppingTheTransformation() {
+        val config = settings(StepMode.MULTIPLY, 2, maxSteps = 80_000)
+
+        val unreadable = MemoryStore().apply { loadFailure = IllegalStateException("corrupt") }
+        val recovered = transformer(store = unreadable)
+        assertEquals(0f, recovered.transform(0f, config), 0.001f)
+        assertEquals(200f, recovered.transform(100f, config), 0.001f)
+        assertTrue(unreadable.state!!.isValid())
+
+        val unwritable = MemoryStore().apply { saveFailure = IllegalStateException("read only") }
+        val running = transformer(store = unwritable)
+        assertEquals(0f, running.transform(0f, config), 0.001f)
+        assertEquals(200f, running.transform(100f, config), 0.001f)
+        assertEquals(null, unwritable.state)
     }
 }

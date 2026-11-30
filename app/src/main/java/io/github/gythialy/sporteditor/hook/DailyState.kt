@@ -1,5 +1,7 @@
 package io.github.gythialy.sporteditor.hook
 
+import java.time.LocalDate
+
 /**
  * Per-app, per-sensor state that must survive a target process restart.
  *
@@ -34,7 +36,30 @@ internal data class DailyState(
     val autoCount: Int,
     val version: Int = 0,
     val lastElapsed: Long = 0L
-)
+) {
+    /** Corrupt state is discarded instead of being allowed to distort a day's counter. */
+    fun isValid(): Boolean {
+        if (version !in 0..CURRENT_VERSION) return false
+        if (dailyLimit !in 1..MAX_REPORTED_STEPS) return false
+        if (autoCount < 0 || lastElapsed < 0L) return false
+        if (!rawFieldsAreFiniteAndNonNegative()) return false
+        if (dayStartReported > lastReported || lastReported > MAX_REPORTED_STEPS) return false
+        return runCatching { LocalDate.ofEpochDay(epochDay) }.isSuccess
+    }
+
+    private fun rawFieldsAreFiniteAndNonNegative(): Boolean = listOf(
+        baselineRaw,
+        lastRaw,
+        rawDeltaOffset,
+        dayStartReported,
+        lastReported
+    ).all { it.isFinite() && it >= 0f }
+
+    internal companion object {
+        const val CURRENT_VERSION = 2
+        const val MAX_REPORTED_STEPS = 9_999_999
+    }
+}
 
 /** Persistence boundary for [StepTransformer]; tests use an in-memory implementation. */
 internal interface DailyStateStore {
