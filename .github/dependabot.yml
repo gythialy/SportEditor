@@ -19,6 +19,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # CodeQL's Kotlin extractor rejects Kotlin >= 2.4.30 ("Kotlin version 2.5.0
+    # is too recent"), so hold Kotlin until it catches up.
+    ignore:
+      - dependency-name: "org.jetbrains.kotlin:*"
+      - dependency-name: "org.jetbrains.kotlin.plugin.*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
